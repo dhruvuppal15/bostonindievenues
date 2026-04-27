@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Greater Boston Independent Music Venues</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="page">
+    <header class="header">
+      <h1>Greater Boston Independent Music Venues</h1>
+      <p>Live independent show tracker across Boston and nearby cities.</p>
+    </header>
+    <section class="layout">
+      <aside class="sidebar" aria-label="Tonight's lineup">
+        <div class="sidebar-top">
+          <h2>Next 7 Days</h2>
+          <button id="refresh-tonight" type="button">Refresh</button>
+        </div>
+        <p id="tonight-status" class="status-text">Loading 7-day schedule...</p>
+        <div id="tonight-list" class="tonight-list"></div>
+      </aside>
+      <section class="map-panel">
+        <div class="map-panel-top">
+          <h2>Venue Map</h2>
+          <button id="toggle-map" type="button" aria-expanded="true">Hide map</button>
+        </div>
+        <section id="map" aria-label="Map of Boston music venues"></section>
+      </section>
+    </section>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="./venues.js"></script>
+</body>
+</html>

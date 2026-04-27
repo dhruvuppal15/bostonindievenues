@@ -1,0 +1,66 @@
+[
+  {
+    "id": "sinclair",
+    "name": "The Sinclair",
+    "city": "Cambridge",
+    "lat": 42.3736,
+    "lng": -71.1201,
+    "website": "https://www.sinclaircambridge.com/"
+  },
+  {
+    "id": "deep-cuts",
+    "name": "Deep Cuts",
+    "city": "Medford",
+    "lat": 42.4187,
+    "lng": -71.1082,
+    "website": "https://www.deepcuts.rocks/"
+  },
+  {
+    "id": "obriens",
+    "name": "O'Brien's Pub",
+    "city": "Allston",
+    "lat": 42.3528,
+    "lng": -71.132,
+    "website": "https://obrienspubboston.com/"
+  },
+  {
+    "id": "middle-east-upstairs",
+    "name": "Middle East Upstairs",
+    "city": "Cambridge",
+    "lat": 42.3731,
+    "lng": -71.0993,
+    "website": "https://www.mideastoffers.com/"
+  },
+  {
+    "id": "crystal-ballroom",
+    "name": "Crystal Ballroom",
+    "city": "Somerville",
+    "lat": 42.3969,
+    "lng": -71.1222,
+    "website": "https://www.crystalballroomboston.com/"
+  },
+  {
+    "id": "rockwell",
+    "name": "The Rockwell",
+    "city": "Somerville",
+    "lat": 42.3961,
+    "lng": -71.1211,
+    "website": "https://www.therockwell.org/"
+  },
+  {
+    "id": "once-somerville",
+    "name": "ONCE Somerville",
+    "city": "Somerville",
+    "lat": 42.3948,
+    "lng": -71.098,
+    "website": "https://oncesomerville.com/"
+  },
+  {
+    "id": "burren-backroom",
+    "name": "The Burren Backroom",
+    "city": "Somerville",
+    "lat": 42.3875,
+    "lng": -71.0983,
+    "website": "https://www.burren.com/"
+  }
+]
