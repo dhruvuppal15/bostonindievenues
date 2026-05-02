@@ -1,0 +1,7 @@
+{
+  "_comment": "Case-insensitive substring match on event title. Add phrases as bad rows appear.",
+  "titlePhrases": [
+    "glitter boys fruitstand pre-parties",
+    "glitter boys fruitstand pre-party"
+  ]
+}

@@ -7,6 +7,9 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 const ROOT_DIR = __dirname;
 const VENUES_PATH = path.join(ROOT_DIR, "venues.json");
+const EVENT_BLOCKLIST_PATH = path.join(ROOT_DIR, "event-blocklist.json");
+const SPOTIFY_CLIENT_ID = process.env.SPOTIFY_CLIENT_ID || "";
+const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || "";
 
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -148,6 +151,163 @@ function buildNextSevenDays() {
   return days;
 }
 
+function buildUpcomingDateKeySet(days = 7) {
+  return new Set(buildNextSevenDays().slice(0, days).map((item) => item.key));
+}
+
+function normalizeForLookup(value) {
+  return normalizeLine(value).toLowerCase();
+}
+
+async function loadGlobalEventBlocklistPhrases() {
+  try {
+    const raw = await fs.readFile(EVENT_BLOCKLIST_PATH, "utf8");
+    const data = JSON.parse(raw);
+    const list = data.titlePhrases;
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    return list.map((item) => String(item).trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function titleMatchesGlobalBlocklist(title, phrases) {
+  if (!phrases.length || !title) {
+    return false;
+  }
+  const normalized = normalizeForLookup(title);
+  return phrases.some((phrase) => normalized.includes(phrase.toLowerCase()));
+}
+
+function extractTitleFromEventLine(line) {
+  const normalized = normalizeLine(line);
+  const parts = normalized.split(" - ");
+  return parts.length > 1 ? parts[0] : normalized;
+}
+
+function applyGlobalEventBlocklist(venueResult, phrases) {
+  if (!phrases.length || !venueResult || venueResult.error) {
+    return venueResult;
+  }
+  const structured = Array.isArray(venueResult.structuredEvents) ? venueResult.structuredEvents : [];
+  const filteredStructured = structured.filter(
+    (record) => !titleMatchesGlobalBlocklist(record.title || "", phrases)
+  );
+  const events = Array.isArray(venueResult.events) ? venueResult.events : [];
+  const filteredEvents = events.filter(
+    (line) => !titleMatchesGlobalBlocklist(extractTitleFromEventLine(line), phrases)
+  );
+  return { ...venueResult, structuredEvents: filteredStructured, events: filteredEvents };
+}
+
+function extractPrimaryArtistToken(title) {
+  const cleaned = normalizeLine(title)
+    .replace(/\(.*?\)/g, "")
+    .replace(/\b(sold out|presented by|show)\b/gi, "")
+    .trim();
+  const separators = [" w/ ", " with ", " / ", ", ", " & ", " x "];
+  for (const separator of separators) {
+    const index = cleaned.toLowerCase().indexOf(separator);
+    if (index > 0) {
+      return cleaned.slice(0, index).trim();
+    }
+  }
+  return cleaned;
+}
+
+async function verifyWithAppleMusic(artistName) {
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+    artistName
+  )}&entity=musicArtist&limit=3`;
+  const response = await fetch(url, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" } });
+  if (!response.ok) {
+    return { matched: false, reason: `apple_http_${response.status}` };
+  }
+  const payload = await response.json();
+  const results = Array.isArray(payload.results) ? payload.results : [];
+  const probe = normalizeForLookup(artistName);
+  const matched = results.some((item) => normalizeForLookup(item.artistName || "").includes(probe));
+  return { matched, reason: matched ? "apple_match" : "apple_no_match" };
+}
+
+let spotifyTokenCache = { token: "", expiresAt: 0 };
+async function getSpotifyAccessToken() {
+  if (!SPOTIFY_CLIENT_ID || !SPOTIFY_CLIENT_SECRET) {
+    return "";
+  }
+  const now = Date.now();
+  if (spotifyTokenCache.token && spotifyTokenCache.expiresAt > now + 30000) {
+    return spotifyTokenCache.token;
+  }
+  const creds = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString("base64");
+  const response = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${creds}`,
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: "grant_type=client_credentials"
+  });
+  if (!response.ok) {
+    return "";
+  }
+  const payload = await response.json();
+  spotifyTokenCache = {
+    token: payload.access_token || "",
+    expiresAt: now + (Number(payload.expires_in || 0) * 1000)
+  };
+  return spotifyTokenCache.token;
+}
+
+async function verifyWithSpotify(artistName) {
+  const token = await getSpotifyAccessToken();
+  if (!token) {
+    return { matched: false, reason: "spotify_unconfigured" };
+  }
+  const url = `https://api.spotify.com/v1/search?q=${encodeURIComponent(artistName)}&type=artist&limit=5`;
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
+  });
+  if (!response.ok) {
+    return { matched: false, reason: `spotify_http_${response.status}` };
+  }
+  const payload = await response.json();
+  const items = payload?.artists?.items || [];
+  const probe = normalizeForLookup(artistName);
+  const matched = items.some((item) => normalizeForLookup(item.name || "").includes(probe));
+  return { matched, reason: matched ? "spotify_match" : "spotify_no_match" };
+}
+
+async function filterStructuredEventsByStreaming(records, venueId) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return [];
+  }
+  const verified = [];
+  for (const record of records) {
+    const query = extractPrimaryArtistToken(record.title);
+    if (!query || query.length < 2) {
+      continue;
+    }
+    let apple = { matched: false, reason: "apple_skipped" };
+    let spotify = { matched: false, reason: "spotify_skipped" };
+    try {
+      [apple, spotify] = await Promise.all([verifyWithAppleMusic(query), verifyWithSpotify(query)]);
+    } catch {
+      // If verification is unavailable, skip the record rather than polluting "music-only" output.
+    }
+    const keep = apple.matched || spotify.matched;
+    console.log(
+      `[verification:${venueId}] title="${record.title}" query="${query}" keep=${keep} apple=${apple.reason} spotify=${spotify.reason}`
+    );
+    if (keep) {
+      verified.push(record);
+    }
+  }
+  return verified;
+}
+
 function formatEventRecord(record) {
   const parts = [record.title];
   if (record.dateText) {
@@ -217,6 +377,21 @@ function extractTimeText(value) {
   return match ? match[1].toUpperCase() : "";
 }
 
+function parseTimeTextToMinutes(value) {
+  const normalized = normalizeLine(value || "");
+  const match = normalized.match(/^(\d{1,2})(?::(\d{2}))?\s?(AM|PM)$/i);
+  if (!match) {
+    return Number.POSITIVE_INFINITY;
+  }
+  let hour = Number(match[1]) % 12;
+  const minute = Number(match[2] || 0);
+  const meridiem = (match[3] || "").toUpperCase();
+  if (meridiem === "PM") {
+    hour += 12;
+  }
+  return hour * 60 + minute;
+}
+
 function normalizeEventTitleFromLine(value) {
   const text = normalizeLine(value).replace(/^\(Tomorrow\)\s*/i, "");
   const parts = text.split(" - ");
@@ -270,7 +445,12 @@ function buildCalendarFromResults(results) {
   });
 
   dayMap.forEach((bucket) => {
-    bucket.events.sort((a, b) => a.timeText.localeCompare(b.timeText) || a.venueName.localeCompare(b.venueName));
+    bucket.events.sort(
+      (a, b) =>
+        parseTimeTextToMinutes(a.timeText) - parseTimeTextToMinutes(b.timeText) ||
+        a.venueName.localeCompare(b.venueName) ||
+        a.title.localeCompare(b.title)
+    );
   });
 
   return dayWindow.map((day) => dayMap.get(day.key));
@@ -576,15 +756,9 @@ function parseCrossroadsEvents($) {
   return dedupeAndLimit(events);
 }
 
-function extractRockwellEventsFromCalendarDom($) {
+function extractRockwellEventsFromCalendarDom($, days = 7) {
   const events = [];
-  const today = new Date();
-  const tomorrow = new Date();
-  tomorrow.setDate(today.getDate() + 1);
-  const allowedDates = new Set([
-    today.toISOString().slice(0, 10),
-    tomorrow.toISOString().slice(0, 10)
-  ]);
+  const allowedDates = buildUpcomingDateKeySet(days);
   let currentDate = "";
 
   $("a[href*='/calendar/']").each((_, element) => {
@@ -605,10 +779,14 @@ function extractRockwellEventsFromCalendarDom($) {
       return;
     }
 
-    events.push(`${text} - ${currentDate}`);
+    events.push({
+      title: normalizeRecordTitle(text),
+      dateText: currentDate,
+      timeText: ""
+    });
   });
 
-  return dedupeAndLimit(events);
+  return events.slice(0, 20);
 }
 
 function extractBurrenBackroomEventsFromText(text) {
@@ -746,6 +924,95 @@ function extractOnceFromDicePromoter(text) {
   }
 
   return dedupeAndLimit(events);
+}
+
+const SECTION_HEADING_BOUNDARY_DEFAULT = ["h1", "h2"];
+
+function headingMatchesConfiguredKeyword(headingText, keyword) {
+  const h = normalizeLine(headingText).toLowerCase();
+  const k = normalizeLine(keyword).toLowerCase();
+  if (!h || !k) {
+    return false;
+  }
+  return h.includes(k);
+}
+
+function applySectionHeadingBoundary(phaseState, headingText, headingsConfig) {
+  const allowed = Array.isArray(headingsConfig.allowed) ? headingsConfig.allowed : [];
+  const excluded = Array.isArray(headingsConfig.excluded) ? headingsConfig.excluded : [];
+  const normalizedHeading = normalizeLine(headingText);
+  if (!normalizedHeading) {
+    return;
+  }
+  for (const phrase of excluded) {
+    if (headingMatchesConfiguredKeyword(normalizedHeading, phrase)) {
+      phaseState.phase = "excluded";
+      return;
+    }
+  }
+  for (const phrase of allowed) {
+    if (headingMatchesConfiguredKeyword(normalizedHeading, phrase)) {
+      phaseState.phase = "collecting";
+      return;
+    }
+  }
+}
+
+/**
+ * Walks the DOM in document order and concatenates text only while `phase` is `collecting`.
+ * Section boundaries are elements whose tag is in `headingsConfig.boundaryTags` (default h1–h2);
+ * their text is matched against `allowed` / `excluded` phrase lists (see venues.json).
+ */
+function collectTextRespectingSectionHeadings($, headingsConfig) {
+  if (!headingsConfig || typeof headingsConfig !== "object") {
+    return "";
+  }
+  const boundaryList = Array.isArray(headingsConfig.boundaryTags)
+    ? headingsConfig.boundaryTags
+    : SECTION_HEADING_BOUNDARY_DEFAULT;
+  const boundary = new Set(boundaryList.map((tag) => String(tag).toLowerCase()));
+  const body = $("body").get(0);
+  if (!body) {
+    return "";
+  }
+  const phaseState = { phase: "waiting" };
+  const chunks = [];
+  const skipSubtreeTypes = new Set(["script", "style", "comment", "directive", "doctype", "cdata"]);
+
+  function walkNode(node) {
+    if (!node || !node.type) {
+      return;
+    }
+    if (skipSubtreeTypes.has(node.type)) {
+      return;
+    }
+    if (node.type === "text") {
+      if (phaseState.phase !== "collecting") {
+        return;
+      }
+      const piece = node.data || "";
+      const trimmed = normalizeLine(piece);
+      if (trimmed) {
+        chunks.push(trimmed);
+      }
+      return;
+    }
+    if (node.type === "tag") {
+      const tagName = (node.name || "").toLowerCase();
+      if (boundary.has(tagName)) {
+        const headingText = normalizeLine($(node).text());
+        applySectionHeadingBoundary(phaseState, headingText, headingsConfig);
+        return;
+      }
+    }
+    const children = node.children || [];
+    for (let i = 0; i < children.length; i += 1) {
+      walkNode(children[i]);
+    }
+  }
+
+  walkNode(body);
+  return chunks.join("\n");
 }
 
 function extractSinclairEventsFromText(text) {
@@ -1047,11 +1314,15 @@ async function scrapeVenueTonight(venue) {
     let venueSpecificEvents = [];
     let structuredEvents = [];
     let sourceUsed = "venue website";
+    const sinclairSectionHeadings = isSinclairSite ? venue.scrape?.sectionHeadings : null;
     if (isSinclairSite) {
-      structuredEvents = extractSinclairEventsFromText($("body").text());
+      const sinclairSourceText = sinclairSectionHeadings
+        ? collectTextRespectingSectionHeadings($, sinclairSectionHeadings)
+        : $("body").text();
+      structuredEvents = extractSinclairEventsFromText(sinclairSourceText);
       venueSpecificEvents = structuredEvents.map((record) => formatEventRecord(record));
       if (structuredEvents.length > 0) {
-        sourceUsed = "Sinclair events list";
+        sourceUsed = sinclairSectionHeadings ? "Sinclair public listings" : "Sinclair events list";
       }
     }
 
@@ -1083,8 +1354,14 @@ async function scrapeVenueTonight(venue) {
       if (calendarResponse.ok) {
         const calendarHtml = await calendarResponse.text();
         const calendarDom = cheerio.load(calendarHtml);
-        venueSpecificEvents = extractRockwellEventsFromCalendarDom(calendarDom);
-        if (venueSpecificEvents.length > 0) {
+        const allRockwellRecords = extractRockwellEventsFromCalendarDom(calendarDom, 7);
+        const musicOnlyRockwellRecords = await filterStructuredEventsByStreaming(
+          allRockwellRecords,
+          "rockwell"
+        );
+        structuredEvents = musicOnlyRockwellRecords;
+        venueSpecificEvents = musicOnlyRockwellRecords.map((record) => formatEventRecord(record));
+        if (musicOnlyRockwellRecords.length > 0) {
           sourceUsed = "Rockwell calendar";
         }
       }
@@ -1182,18 +1459,21 @@ async function scrapeVenueTonight(venue) {
     // For known JS-heavy Crossroads pages, prefer explicit selectors and skip noisy fallback text.
     const crystalTextEvents = isCrystalSite ? parseCrystalFromBodyText($) : [];
 
+    const sinclairUsesSectionHeadingsOnly = Boolean(isSinclairSite && sinclairSectionHeadings);
     const uniqueEvents = isCrossroadsSite
       ? dedupeAndLimit([...crossroadsEvents, ...jsonLdEvents]).filter(
           (line) => !CROSSROADS_NOISE_REGEX.test(line)
         )
-      : dedupeAndLimit([
-          ...venueSpecificEvents,
-          ...crystalEvents,
-          ...crystalTextEvents,
-          ...jsonLdEvents,
-          ...linkedEvents,
-          ...fallbackEvents
-        ]);
+      : sinclairUsesSectionHeadingsOnly
+        ? dedupeAndLimit([...venueSpecificEvents])
+        : dedupeAndLimit([
+            ...venueSpecificEvents,
+            ...crystalEvents,
+            ...crystalTextEvents,
+            ...jsonLdEvents,
+            ...linkedEvents,
+            ...fallbackEvents
+          ]);
 
     const finalEvents =
       uniqueEvents.length > 0 ? uniqueEvents : getTomorrowFallbackEvents($, tomorrowPatterns);
@@ -1228,7 +1508,9 @@ app.get("/api/tonight", async (_, res) => {
   try {
     const rawVenues = await fs.readFile(VENUES_PATH, "utf8");
     const venues = JSON.parse(rawVenues);
-    const results = await Promise.all(venues.map((venue) => scrapeVenueTonight(venue)));
+    const blocklistPhrases = await loadGlobalEventBlocklistPhrases();
+    const rawResults = await Promise.all(venues.map((venue) => scrapeVenueTonight(venue)));
+    const results = rawResults.map((venueResult) => applyGlobalEventBlocklist(venueResult, blocklistPhrases));
     const calendarDays = buildCalendarFromResults(results);
 
     res.json({

@@ -32,25 +32,79 @@ function renderTonightCards(results) {
     const dayCard = document.createElement("article");
     dayCard.className = "day-card";
     const emptyState = "<p class='muted-note'>No clearly dated events found.</p>";
-    const eventItems = day.events
-      .map((eventItem) => {
-        const websiteDomain = new URL(eventItem.website).hostname.replace(/^www\./, "");
+    const grouped = day.events.reduce((accumulator, eventItem) => {
+      const key = `${eventItem.venueId}|${eventItem.venueName}|${eventItem.website}`;
+      if (!accumulator.has(key)) {
+        accumulator.set(key, {
+          venueId: eventItem.venueId,
+          venueName: eventItem.venueName,
+          website: eventItem.website,
+          items: []
+        });
+      }
+      accumulator.get(key).items.push(eventItem);
+      return accumulator;
+    }, new Map());
+
+    const parseTimeToMinutes = (timeText) => {
+      const match = String(timeText || "").trim().match(/^(\d{1,2})(?::(\d{2}))?\s?(AM|PM)$/i);
+      if (!match) {
+        return Number.POSITIVE_INFINITY;
+      }
+      let hour = Number(match[1]) % 12;
+      const minute = Number(match[2] || 0);
+      if ((match[3] || "").toUpperCase() === "PM") {
+        hour += 12;
+      }
+      return hour * 60 + minute;
+    };
+
+    const venueGroups = [...grouped.values()]
+      .map((group) => {
+        group.items.sort(
+          (first, second) =>
+            parseTimeToMinutes(first.timeText) - parseTimeToMinutes(second.timeText) ||
+            first.title.localeCompare(second.title)
+        );
+        const earliest = group.items.reduce(
+          (currentMin, item) => Math.min(currentMin, parseTimeToMinutes(item.timeText)),
+          Number.POSITIVE_INFINITY
+        );
+        return { ...group, earliest };
+      })
+      .sort((first, second) => first.earliest - second.earliest || first.venueName.localeCompare(second.venueName));
+
+    const eventItems = venueGroups
+      .map((group) => {
+        const websiteDomain = new URL(group.website).hostname.replace(/^www\./, "");
         const logoUrl = `https://www.google.com/s2/favicons?domain=${websiteDomain}&sz=64`;
-        const forceFallbackLogo = eventItem.venueId === "burren-backroom";
-        const initials = eventItem.venueName
+        const forceFallbackLogo = group.venueId === "burren-backroom";
+        const initials = group.venueName
           .split(/\s+/)
           .slice(0, 2)
           .map((part) => part[0] || "")
           .join("");
+        const itemMarkup = group.items
+          .map(
+            (item) => `
+              <li class="calendar-event" data-venue-id="${item.venueId}">
+                <div class="calendar-event-text">
+                  <p class="calendar-event-title">${item.title}</p>
+                  <p class="calendar-event-meta">${item.timeText || "Time TBA"}</p>
+                </div>
+              </li>
+            `
+          )
+          .join("");
         return `
-          <li class="calendar-event" data-venue-id="${eventItem.venueId}">
-            <img class="venue-logo${forceFallbackLogo ? " hidden-logo" : ""}" src="${logoUrl}" alt="${eventItem.venueName} logo" loading="lazy" />
-            <span class="venue-logo-fallback${forceFallbackLogo ? " force-visible" : ""}" aria-hidden="true">${eventItem.venueId === "burren-backroom" ? "B" : initials}</span>
-            <div class="calendar-event-text">
-              <p class="calendar-event-title">${eventItem.title}</p>
-              <p class="calendar-event-meta">${eventItem.venueName}${eventItem.timeText ? ` · ${eventItem.timeText}` : ""}</p>
+          <section class="venue-group">
+            <div class="venue-group-head" data-venue-id="${group.venueId}">
+              <img class="venue-logo${forceFallbackLogo ? " hidden-logo" : ""}" src="${logoUrl}" alt="${group.venueName} logo" loading="lazy" />
+              <span class="venue-logo-fallback${forceFallbackLogo ? " force-visible" : ""}" aria-hidden="true">${group.venueId === "burren-backroom" ? "B" : initials}</span>
+              <p class="venue-group-title">${group.venueName}</p>
             </div>
-          </li>
+            <ul class="calendar-venue-events">${itemMarkup}</ul>
+          </section>
         `;
       })
       .join("");
@@ -61,7 +115,6 @@ function renderTonightCards(results) {
       </div>
       ${day.events.length ? `<ul class="calendar-list">${eventItems}</ul>` : emptyState}
     `;
-
     dayCard.querySelectorAll(".venue-logo").forEach((logoEl) => {
       const fallbackEl = logoEl.nextElementSibling;
       if (!logoEl.classList.contains("hidden-logo")) {
@@ -75,7 +128,7 @@ function renderTonightCards(results) {
       });
     });
 
-    dayCard.querySelectorAll(".calendar-event").forEach((eventEl) => {
+    dayCard.querySelectorAll(".venue-group-head, .calendar-event").forEach((eventEl) => {
       eventEl.addEventListener("click", () => {
         const venueId = eventEl.getAttribute("data-venue-id");
         const marker = markerByVenueId.get(venueId);

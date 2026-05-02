@@ -5,7 +5,27 @@
     "city": "Cambridge",
     "lat": 42.3736,
     "lng": -71.1201,
-    "website": "https://www.sinclaircambridge.com/"
+    "website": "https://www.sinclaircambridge.com/",
+    "scrape": {
+      "sectionHeadings": {
+        "boundaryTags": ["h1", "h2"],
+        "allowed": [
+          "Shows",
+          "Upcoming Events",
+          "Upcoming",
+          "Just Added",
+          "Concerts",
+          "Live Music"
+        ],
+        "excluded": [
+          "Private Events",
+          "Rentals",
+          "Weddings",
+          "Corporate Events",
+          "Private Parties"
+        ]
+      }
+    }
   },
   {
     "id": "deep-cuts",
